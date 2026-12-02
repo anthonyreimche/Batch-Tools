@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { GROUPS, UNGROUPED, mergeRecipe, transformBagPatch, transformKeys } from "../src/recipe.js";
+import { GROUPS, UNGROUPED, mergeRecipe, perImageTest, recipeBagPatch, transformBagPatch, transformKeys } from "../src/recipe.js";
 
 const ALL_GROUPS = new Set(GROUPS.map((g) => g.key));
 
@@ -208,4 +208,162 @@ test("a merge with the group out of scope leaves the target's pick and bag alone
 
   assert.equal(merged.displayTransform, "other.tm");
   assert.deepEqual({ ...targetBag, ...patch }, targetBag);
+});
+
+test("every group key is a develop param the core has", () => {
+  const known = new Set(DEVELOP_PARAM_KEYS);
+  for (const g of GROUPS) for (const k of g.keys) assert.ok(known.has(k), `${g.key} copies ${k}, which the core has no param for`);
+});
+
+// Lens correction lives in the Lens Correction extension's bag: the panel's
+// intent under "{id}:state" and its stages' uniforms under "{id}.{stage}.{key}",
+// every uniform computed for the photo.
+const LENS = "com.safelight.lens-correction";
+const LENS_COMPUTED = new Set([`${LENS}.distortion.distModel`, `${LENS}.ca.tcaModel`]);
+const isComputed = (k) => LENS_COMPUTED.has(k);
+
+test("the Lens corrections group carries the source's lens intent and leaves the computed values to the target", () => {
+  const srcBag = { [`${LENS}:state`]: { mode: "off" }, [`${LENS}.distortion.distModel`]: 0, "other.stage.k": 5 };
+  const curBag = { [`${LENS}.distortion.distModel`]: 3, "other.stage.k": 9 };
+  const patch = recipeBagPatch(srcBag, curBag, new Set(["lens"]), "merge", { isComputed });
+  assert.deepEqual(patch, { [`${LENS}:state`]: { mode: "off" } });
+});
+
+test("a source with no lens intent of its own sets the target's back to following the default", () => {
+  const curBag = { [`${LENS}:state`]: { mode: "manual", distortion: 20 } };
+  const patch = recipeBagPatch({}, curBag, new Set(["lens"]), "merge", { isComputed });
+  assert.deepEqual(Object.keys(patch), [`${LENS}:state`]);
+  assert.equal(patch[`${LENS}:state`], undefined);
+});
+
+test("lens settings stay the target's when the group is unchecked", () => {
+  const srcBag = { [`${LENS}:state`]: { mode: "off" } };
+  assert.deepEqual(recipeBagPatch(srcBag, {}, new Set(["basic"]), "merge", { isComputed }), {});
+});
+
+test("only keys the lens extension owns belong to the group", () => {
+  const srcBag = { [`${LENS}-extra.stage.k`]: 1, [`${LENS}:state`]: { mode: "off" } };
+  assert.deepEqual(recipeBagPatch(srcBag, {}, new Set(["lens"]), "merge", { isComputed }), { [`${LENS}:state`]: { mode: "off" } });
+});
+
+// A pass's uniforms (the CA stage's tcaKR, caAspect …) have no api.params
+// descriptor, so the core can't say whether they're computed.
+const LENS_LISTED = new Set([...LENS_COMPUTED, `${LENS}.ca.caManual`]);
+const isListed = (k) => LENS_LISTED.has(k) || !k.startsWith(LENS);
+
+test("the Lens corrections group leaves a stage value the core doesn't describe to the target", () => {
+  const srcBag = { [`${LENS}:state`]: { mode: "profile" }, [`${LENS}.ca.tcaKR`]: 1.0003053, [`${LENS}.ca.caAspect`]: 1.4967 };
+  const curBag = { [`${LENS}.ca.tcaKR`]: 0.9996355, [`${LENS}.ca.caAspect`]: 1.4987 };
+  const patch = recipeBagPatch(srcBag, curBag, new Set(["lens"]), "merge", { isComputed, isListed });
+  assert.deepEqual(patch, { [`${LENS}:state`]: { mode: "profile" } });
+});
+
+test("a target with no lens profile doesn't take the source's undescribed CA terms", () => {
+  const srcBag = { [`${LENS}.ca.tcaRScale`]: 1.7956, [`${LENS}.ca.tcaKR`]: 1.0003 };
+  const patch = recipeBagPatch(srcBag, {}, new Set(["lens"]), "merge", { isComputed, isListed });
+  assert.deepEqual(patch, {});
+});
+
+test("the Lens corrections group still carries a stage value the core lists as a setting", () => {
+  const srcBag = { [`${LENS}.ca.caManual`]: 0.4 };
+  const patch = recipeBagPatch(srcBag, {}, new Set(["lens"]), "merge", { isComputed, isListed });
+  assert.deepEqual(patch, { [`${LENS}.ca.caManual`]: 0.4 });
+});
+
+test("replace treats the lens extension's settings as the group does, and carries other extensions' undescribed values", () => {
+  const srcBag = { [`${LENS}:state`]: { mode: "profile" }, [`${LENS}.ca.tcaKR`]: 1.0003053, "glow.main.amount": 30 };
+  const curBag = { [`${LENS}.ca.tcaKR`]: 0.9996355 };
+  const patch = recipeBagPatch(srcBag, curBag, new Set(), "replace", { isComputed, isListed: (k) => !k.startsWith(LENS) && k !== "glow.main.amount" });
+  assert.deepEqual(patch, { [`${LENS}:state`]: { mode: "profile" }, "glow.main.amount": 30 });
+});
+
+test("replace carries the source's whole bag but its computed values, and clears the target's own settings", () => {
+  const srcBag = { [`${LENS}:state`]: { mode: "off" }, [`${LENS}.distortion.distModel`]: 0, "glow.main.amount": 30 };
+  const curBag = { [`${LENS}.distortion.distModel`]: 3, "zones.main.k": 9 };
+  const patch = recipeBagPatch(srcBag, curBag, new Set(), "replace", { isComputed });
+  assert.deepEqual(patch, { [`${LENS}:state`]: { mode: "off" }, "glow.main.amount": 30, "zones.main.k": undefined });
+});
+
+test("replace carries copies, so a later edit of the source can't reach the target", () => {
+  const srcBag = { "glow.main.curve": [1, 2] };
+  const patch = recipeBagPatch(srcBag, {}, new Set(), "replace", {});
+  patch["glow.main.curve"].push(3);
+  assert.deepEqual(srcBag["glow.main.curve"], [1, 2]);
+});
+
+test("with geometry safety tripped, replace keeps the target's per-image extension settings", () => {
+  const srcBag = { "heal.spots.n": 4, "heal.ext:spots": [1], "glow.main.amount": 30 };
+  const curBag = { "heal.spots.n": 1 };
+  const isPerImage = (k) => k.startsWith("heal.");
+  assert.deepEqual(recipeBagPatch(srcBag, curBag, new Set(), "replace", { isPerImage, sizeDiffers: true }), { "glow.main.amount": 30 });
+  assert.deepEqual(recipeBagPatch(srcBag, curBag, new Set(), "replace", { isPerImage, sizeDiffers: false }), srcBag);
+});
+
+test("a per-image stage's keys and its extension's own entries count as per-image", () => {
+  const fields = [
+    { id: "ext:heal.spots", extension: true, scope: "per-image", bagKeys: ["heal.spots.n"] },
+    { id: "ext:glow.main", extension: true, scope: "global", bagKeys: ["glow.main.amount"] },
+    { id: "geometry", scope: "per-image", keys: ["crop"] },
+  ];
+  const descriptors = [
+    { qualifiedKey: "heal.spots.n", stageId: "heal.spots", extensionId: "heal" },
+    { qualifiedKey: "glow.main.amount", stageId: "glow.main", extensionId: "glow" },
+  ];
+  const isPerImage = perImageTest(fields, descriptors);
+  assert.equal(isPerImage("heal.spots.n"), true);
+  assert.equal(isPerImage("heal:spots"), true);
+  assert.equal(isPerImage("glow.main.amount"), false);
+  assert.equal(isPerImage("healer.main.k"), false);
+});
+
+test("an older core without preset fields or descriptors marks nothing per-image", () => {
+  assert.equal(perImageTest(undefined, undefined)("heal.spots.n"), false);
+});
+
+test("an extension with a global stage keeps its global settings and own entries out of per-image", () => {
+  const fields = [
+    { id: "ext:te.mask-view", extension: true, scope: "per-image", bagKeys: ["te.mask-view.show"] },
+    { id: "ext:te.main", extension: true, scope: "global", bagKeys: ["te.main.b6"] },
+  ];
+  const descriptors = [
+    { qualifiedKey: "te.mask-view.show", stageId: "te.mask-view", extensionId: "te" },
+    { qualifiedKey: "te.main.b6", stageId: "te.main", extensionId: "te" },
+  ];
+  const isPerImage = perImageTest(fields, descriptors);
+  assert.equal(isPerImage("te.mask-view.show"), true);
+  assert.equal(isPerImage("te.main.b6"), false);
+  assert.equal(isPerImage("te:panel"), false);
+});
+
+test("a Replace onto a different-size target carries a tonal extension that also has a per-image view stage", () => {
+  const fields = [
+    { id: "ext:te.mask-view", extension: true, scope: "per-image", bagKeys: ["te.mask-view.show"] },
+    { id: "ext:te.main", extension: true, scope: "global", bagKeys: ["te.main.b6"] },
+  ];
+  const descriptors = [
+    { qualifiedKey: "te.mask-view.show", stageId: "te.mask-view", extensionId: "te" },
+    { qualifiedKey: "te.main.b6", stageId: "te.main", extensionId: "te" },
+  ];
+  const isPerImage = perImageTest(fields, descriptors);
+  const srcBag = { "te.main.b6": 0.8, "te.mask-view.show": true };
+  const patch = recipeBagPatch(srcBag, { "te.mask-view.show": false }, new Set(), "replace", { isPerImage, sizeDiffers: true });
+  assert.deepEqual(patch, { "te.main.b6": 0.8 });
+});
+
+test("a per-image stage's keys count as per-image even when the photo's bag lists ones the field doesn't", () => {
+  const fields = [{ id: "ext:paint.composite", extension: true, scope: "per-image", bagKeys: [] }];
+  const isPerImage = perImageTest(fields, []);
+  assert.equal(isPerImage("paint.composite.layers"), true);
+  assert.equal(isPerImage("paint.compositeX.k"), false);
+});
+
+test("a global stage's keys stay in the recipe even when its extension can't be named from the descriptors", () => {
+  const fields = [
+    { id: "ext:sky.mask", extension: true, scope: "per-image", bagKeys: ["sky.mask.edge"] },
+    { id: "ext:sky.tone", extension: true, scope: "global", bagKeys: ["sky.tone.table"] },
+  ];
+  const descriptors = [{ qualifiedKey: "sky.mask.edge", stageId: "sky.mask", extensionId: "sky" }];
+  const isPerImage = perImageTest(fields, descriptors);
+  assert.equal(isPerImage("sky.mask.edge"), true);
+  assert.equal(isPerImage("sky.tone.table"), false);
 });

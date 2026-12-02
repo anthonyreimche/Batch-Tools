@@ -1,12 +1,12 @@
 // Safelight Batch Tools — copy/paste an adjustments clipboard, selective sync,
-// speed-edit nudges and bulk reset, modelled on Lightroom / Capture One.
+// batch auto, speed-edit nudges and bulk reset.
 //
 // Built with esbuild (`npm run build`); JSX compiles to h(...) calls. React
 // comes from api.react at activate time — never bundle your own copy.
 
-import { GROUPS, deepClone, mergeRecipe, transformBagPatch, transformKeys } from "./recipe.js";
+import { GROUPS, deepClone, mergeRecipe, perImageTest, recipeBagPatch, transformBagPatch, transformKeys } from "./recipe.js";
 import { confirmApply, confirmAuto, confirmReset } from "./confirm.js";
-import { REL_BY_KEY, REL_PARAMS, nudge, runTargets, settleAuto, summary } from "./batch.js";
+import { REL_BY_KEY, REL_PARAMS, amountLimit, clampAmount, nudge, nudgeLabel, runTargets, summary } from "./batch.js";
 
 let api = null;
 let React = null;
@@ -31,7 +31,7 @@ const loadEditFull = (id) => dev().getState().loadEdit(id, asShotOf(id));
 // Scope checked by default: every group that doesn't depend on pixel geometry.
 const DEFAULT_GROUPS = GROUPS.filter((g) => !g.geo).map((g) => g.key);
 
-// ── Settings (configured via ⚙ in the Extensions panel) ─────────────────────
+// ── Settings (Preferences ▸ Extensions ▸ Batch Tools) ───────────────────────
 function settings() {
   const g = (k, f) => api.settings.get(k, f);
   return {
@@ -84,15 +84,21 @@ async function applyRecipe({ src, srcBag, srcKeys, srcDims, srcId, label, scopeS
   if (s.confirmAbove > 0 && ids.length > s.confirmAbove &&
       !(await confirmApply(api.ui, ids.length))) return null;
 
+  const isComputed = (k) => api.params.get(k)?.computed === true;
+  const isListed = (k) => api.params.get(k) != null;
+  const isPerImage = perImageTest(api.presets.fields(src, srcBag ?? {}), api.params.list());
   let geoSkipped = 0;
   const restoreId = c.activePhotoId || dev().getState().photoId;
   const res = await forEachTarget(ids, restoreId, async (id, cur) => {
     const photo = byId.get(id);
-    const sizeDiffers = s.geometrySafety && srcDims && photo &&
-      (photo.width !== srcDims.width || photo.height !== srcDims.height);
+    const sizeDiffers = Boolean(s.geometrySafety && srcDims && photo &&
+      (photo.width !== srcDims.width || photo.height !== srcDims.height));
     const { merged, geoSkipped: gs } = mergeRecipe(cur, src, scopeSet, mode, sizeDiffers);
     if (gs) geoSkipped++;
-    const bagPatch = transformBagPatch(srcBag, scopeSet, mode, srcKeys);
+    const bagPatch = {
+      ...recipeBagPatch(srcBag, dev().getState().paramBag, scopeSet, mode, { isComputed, isListed, isPerImage, sizeDiffers }),
+      ...transformBagPatch(srcBag, scopeSet, mode, srcKeys),
+    };
     await commitParams(merged, label, bagPatch);
   }, run);
 
@@ -130,13 +136,12 @@ async function runRelative(paramKey, delta, run) {
   if (!ids.length) return { error: "No photos selected." };
   if (!delta) return { error: "Amount is 0." };
   const def = REL_BY_KEY.get(paramKey);
-  const label = `${def.label} ${delta > 0 ? "+" : ""}${delta}`;
   const restoreId = c.activePhotoId || dev().getState().photoId;
 
   return forEachTarget(ids, restoreId, async (id, cur) => {
     const v = nudge(def, cur[paramKey], delta);
     if (v === cur[paramKey]) return;
-    await commitParams({ ...cur, [paramKey]: v }, label);
+    await commitParams({ ...cur, [paramKey]: v }, nudgeLabel(def, cur[paramKey], v));
   }, run);
 }
 
@@ -153,152 +158,11 @@ async function runReset(run) {
 }
 
 // ── Auto tone / white balance ────────────────────────────────────────────────
-// Ported verbatim (in spirit) from the core app's src/rendering/auto-adjust.ts so
-// the batch results match the per-photo Auto buttons. Each function computes ONE
-// corrective step from a histogram and reports `done`; we drive the real render
-// pipeline per photo via api.develop.captureFrame, re-measure, and repeat — the
-// same settle loop the core uses, run headlessly across the selection.
-const AUTO_TEMP_MIN = 2000, AUTO_TEMP_MAX = 50000, AUTO_TINT_MIN = -150, AUTO_TINT_MAX = 150;
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const round2 = (v) => Math.round(v * 100) / 100;
+const autoLabel = (tone, wb) => (tone && wb ? "Auto Tone + WB" : tone ? "Auto Tone" : "Auto White Balance");
 
-function srgbToLinear(c) {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-
-// Linear blackbody RGB (Tanner Helland fit) — the model the WB shader inverts.
-function blackbodyLinear(kelvin) {
-  const t = Math.min(50000, Math.max(1000, kelvin)) / 100;
-  let r, g, b;
-  if (t <= 66) { r = 255; g = 99.4708025861 * Math.log(t) - 161.1195681661; }
-  else { r = 329.698727446 * Math.pow(t - 60, -0.1332047592); g = 288.1221695283 * Math.pow(t - 60, -0.0755148492); }
-  if (t >= 66) b = 255; else if (t <= 19) b = 0; else b = 138.5177312231 * Math.log(t - 10) - 305.0447927307;
-  const clamp01 = (v) => Math.min(1, Math.max(0.0008, v / 255));
-  return [srgbToLinear(clamp01(r)), srgbToLinear(clamp01(g)), srgbToLinear(clamp01(b))];
-}
-
-function meanLinear(bins) {
-  let sum = 0, count = 0;
-  for (let i = 0; i < 256; i++) {
-    const n = bins[i];
-    if (!n) continue;
-    sum += n * srgbToLinear(i / 255);
-    count += n;
-  }
-  return count ? sum / count : 0;
-}
-
-function autoWhiteBalanceStep(hist, params, asShot = 6500) {
-  const mR = meanLinear(hist.r), mG = meanLinear(hist.g), mB = meanLinear(hist.b);
-  if (mR <= 0 || mG <= 0 || mB <= 0) return { temperature: params.temperature, tint: params.tint, done: true };
-  const meanAll = (mR + mG + mB) / 3;
-  const dev = Math.max(Math.abs(mR - mG), Math.abs(mG - mB), Math.abs(mR - mB)) / meanAll;
-  if (dev < 0.01) return { temperature: params.temperature, tint: params.tint, done: true };
-
-  const bbRef = blackbodyLinear(asShot);
-  const gainsFor = (kelvin, tint) => {
-    const bb = blackbodyLinear(kelvin);
-    let gr = bbRef[0] / bb[0];
-    const gNorm = bbRef[1] / bb[1];
-    let gb = bbRef[2] / bb[2];
-    gr /= gNorm; gb /= gNorm;
-    return [gr, 1 - (tint / 150) * 0.6, gb];
-  };
-  const curG = gainsFor(params.temperature, params.tint);
-  const sR = mR / curG[0], sG = mG / curG[1], sB = mB / curG[2];
-
-  const targetLogRB = Math.log(sB / sR);
-  let bestK = params.temperature, bestErr = Infinity;
-  const steps = 240;
-  for (let i = 0; i <= steps; i++) {
-    const k = AUTO_TEMP_MIN * Math.pow(AUTO_TEMP_MAX / AUTO_TEMP_MIN, i / steps);
-    const bb = blackbodyLinear(k);
-    const err = Math.abs(Math.log((bbRef[0] / bb[0]) / (bbRef[2] / bb[2])) - targetLogRB);
-    if (err < bestErr) { bestErr = err; bestK = k; }
-  }
-  const solvedTemp = clamp(bestK, AUTO_TEMP_MIN, AUTO_TEMP_MAX);
-  const ng = gainsFor(solvedTemp, 0);
-  const wantGainG = (sR * ng[0]) / sG;
-  const solvedTint = clamp((1 - wantGainG) * 250, AUTO_TINT_MIN, AUTO_TINT_MAX);
-
-  const t = 0.85;
-  const temperature = clamp(Math.exp(Math.log(params.temperature) * (1 - t) + Math.log(solvedTemp) * t), AUTO_TEMP_MIN, AUTO_TEMP_MAX);
-  const tint = clamp(params.tint * (1 - t) + solvedTint * t, AUTO_TINT_MIN, AUTO_TINT_MAX);
-  return { temperature: Math.round(temperature / 10) * 10, tint: Math.round(tint), done: false };
-}
-
-function percentile(luma, p, total) {
-  const target = total * p;
-  let acc = 0;
-  for (let i = 0; i < 256; i++) { acc += luma[i]; if (acc >= target) return i; }
-  return 255;
-}
-
-const EXPO_TARGET = 115, WHITE_TARGET = 250, BLACK_TARGET = 6, CLIP_TOL = 0.0025;
-
-function autoToneStep(hist, params) {
-  const luma = hist.luma;
-  let total = 0;
-  for (let i = 0; i < 256; i++) total += luma[i];
-  if (!total) return { ...params, done: true };
-
-  const median = Math.max(1, percentile(luma, 0.5, total));
-  const pLo = percentile(luma, 0.0025, total);
-  const pHi = percentile(luma, 0.9975, total);
-  let clipHi = 0, clipLo = 0;
-  for (let i = 253; i < 256; i++) clipHi += luma[i];
-  for (let i = 0; i <= 2; i++) clipLo += luma[i];
-  clipHi /= total; clipLo /= total;
-
-  const expDelta = clamp(2.2 * Math.log2(EXPO_TARGET / median), -1.5, 1.5);
-  const whiteDelta = clamp((WHITE_TARGET - pHi) * 0.5, -25, 25);
-  const blackDelta = clamp((BLACK_TARGET - pLo) * 0.5, -25, 25);
-  const hiDelta = clipHi > CLIP_TOL ? clamp(-(clipHi - CLIP_TOL) * 3000, -25, 0) : 0;
-  const loDelta = clipLo > CLIP_TOL ? clamp((clipLo - CLIP_TOL) * 3000, 0, 25) : 0;
-
-  const done = Math.abs(expDelta) < 0.04 && Math.abs(WHITE_TARGET - pHi) < 4 &&
-    Math.abs(BLACK_TARGET - pLo) < 4 && clipHi < CLIP_TOL * 1.5 && clipLo < CLIP_TOL * 1.5;
-
-  return {
-    exposure: round2(clamp(params.exposure + expDelta, -5, 5)),
-    contrast: Math.round(params.contrast),
-    highlights: Math.round(clamp(params.highlights + hiDelta, -100, 100)),
-    shadows: Math.round(clamp(params.shadows + loDelta, -100, 100)),
-    whites: Math.round(clamp(params.whites + whiteDelta, -100, 100)),
-    blacks: Math.round(clamp(params.blacks + blackDelta, -100, 100)),
-    done,
-  };
-}
-
-/** Build a 256-bin RGB+luma histogram from a rendered frame (downscaled for speed). */
-function histFromBitmap(bmp) {
-  const W = bmp.width, H = bmp.height;
-  if (!W || !H) return null;
-  const scale = Math.min(1, 512 / Math.max(W, H));
-  const w = Math.max(1, Math.round(W * scale)), h = Math.max(1, Math.round(H * scale));
-  const cv = new OffscreenCanvas(w, h);
-  const ctx = cv.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(bmp, 0, 0, w, h);
-  const data = ctx.getImageData(0, 0, w, h).data;
-  const r = new Uint32Array(256), g = new Uint32Array(256), b = new Uint32Array(256), luma = new Uint32Array(256);
-  for (let i = 0; i < data.length; i += 4) {
-    const R = data[i], G = data[i + 1], B = data[i + 2];
-    r[R]++; g[G]++; b[B]++;
-    let l = (0.2126 * R + 0.7152 * G + 0.0722 * B) | 0;
-    if (l > 255) l = 255;
-    luma[l]++;
-  }
-  return { r, g, b, luma };
-}
-
-/** Auto-correct tone and/or white balance on every selected photo. */
+/** Auto-correct tone and/or white balance on every selected photo with the
+ *  app's own per-photo auto adjust, committing only what it changes. */
 async function runAuto({ tone, wb }, run) {
-  // renderPhotoFrame renders a SPECIFIC photo headlessly; captureFrame only
-  // renders the live Develop source, so it measured the wrong image for every
-  // photo but the open one. Require the newer API rather than silently misbehave.
-  if (!api.develop || !api.develop.renderPhotoFrame) {
-    return { error: "Batch Auto needs a newer Safelight (renderPhotoFrame API)." };
-  }
   const s = settings();
   const c = cat().getState();
   const ids = [...c.selectedIds];
@@ -306,31 +170,15 @@ async function runAuto({ tone, wb }, run) {
   if (s.confirmAbove > 0 && ids.length > s.confirmAbove &&
       !(await confirmAuto(api.ui, ids.length))) return null;
 
-  const label = tone && wb ? "Auto Tone + WB" : tone ? "Auto Tone" : "Auto White Balance";
-  const cap = tone && wb ? 10 : 8;
+  const label = autoLabel(tone, wb);
   const restoreId = c.activePhotoId || dev().getState().photoId;
 
   return forEachTarget(ids, restoreId, async (id, cur) => {
-    const asShot = dev().getState().asShotTemperature ?? 6500;
-    // The photo's committed extension-stage params — passed to renderPhotoFrame
-    // so the measured frame matches what committing the trial params would render
-    // (stages that tint/tone the image are included), not the active photo's bag.
-    const bag = deepClone(dev().getState().paramBag) || {};
-    const steps = [];
-    if (tone) steps.push(autoToneStep);
-    if (wb) steps.push((hist, p) => autoWhiteBalanceStep(hist, p, asShot));
-    const p = await settleAuto(cur, {
-      cap,
-      steps,
-      measure: async (trial) => {
-        const bmp = await api.develop.renderPhotoFrame(id, trial, bag);
-        if (!bmp) return null;
-        const hist = histFromBitmap(bmp);
-        if (typeof bmp.close === "function") bmp.close();
-        return hist;
-      },
+    const reached = await api.develop.autoAdjust.forPhoto(id, {
+      tone, whiteBalance: wb, params: cur, paramBag: dev().getState().paramBag,
     });
-    if (Object.keys(p).some((k) => p[k] !== cur[k])) await commitParams(p, label);
+    if (!reached) throw new Error("Couldn't render the photo to measure it.");
+    if (Object.keys(reached).some((k) => reached[k] !== cur[k])) await commitParams({ ...cur, ...reached }, label);
   }, run);
 }
 
@@ -349,8 +197,8 @@ function makeStore() {
     scope: initialScope,
     mode: s.syncMode === "replace" ? "replace" : "merge",
     busy: false,
+    running: null, // the running job: "paste", "sync", "autoBoth" …
     progress: null,
-    status: "",
     failures: [], // { filename, reason } from the last run
     abort: null, // the running job's AbortController
 
@@ -363,15 +211,15 @@ function makeStore() {
       next.has(key) ? next.delete(key) : next.add(key);
       get().setScope(next);
     },
+    // Lasts the session; Default mode in Preferences only sets where it starts.
     setMode(mode) {
       set({ mode });
-      api.settings.set("syncMode", mode);
     },
 
     async copy() {
       const c = cat().getState();
       const sourceId = c.activePhotoId;
-      if (!sourceId) { set({ status: "No active photo to copy from." }); return; }
+      if (!sourceId) { api.ui.notify({ message: "No active photo to copy from.", tone: "warning" }); return; }
       const photo = c.photos.find((p) => p.id === sourceId);
       const d = dev();
       const prevId = d.getState().photoId;
@@ -391,88 +239,87 @@ function makeStore() {
           params, paramBag, transformKeys: transformKeys(api.pipelines, params.displayTransform),
           sourceName: name, width: photo?.width, height: photo?.height,
         },
-        status: `Copied settings from ${name}.`,
       });
+      api.ui.notify({ message: `Copied settings from ${name}.`, tone: "success" });
     },
 
-    async _run(job) {
+    async _run(running, label, job) {
       if (get().busy) return;
       const abort = new AbortController();
-      set({ busy: true, status: "", failures: [], progress: null, abort });
+      set({ busy: true, running, failures: [], progress: null, abort });
+      let notice = null;
+      const tell = (next) => { if (notice) notice.update(next); else notice = api.ui.notify(next); };
       try {
-        const res = await job({ onProgress: (done, total) => set({ progress: { done, total } }), signal: abort.signal });
-        if (res == null) set({ status: "Cancelled." });
-        else if (res.error) set({ status: res.error });
-        else set({ status: summary(res), failures: res.failures });
+        const res = await job({
+          onProgress: (done, total) => {
+            set({ progress: { done, total } });
+            tell({ message: `${label}…`, progress: total ? done / total : 0 });
+          },
+          signal: abort.signal,
+        });
+        if (res == null) tell({ message: "Cancelled.", tone: "info", progress: null });
+        else if (res.error) tell({ message: res.error, tone: "warning", progress: null });
+        else {
+          set({ failures: res.failures });
+          const tone = res.failures.length ? "warning" : res.cancelled ? "info" : "success";
+          tell({ message: summary(res), tone, progress: null });
+        }
       } catch (e) {
-        set({ status: "Error: " + (e && e.message ? e.message : String(e)) });
+        tell({ message: "Error: " + (e instanceof Error ? e.message : String(e)), tone: "error", progress: null });
       } finally {
-        set({ busy: false, progress: null, abort: null });
+        set({ busy: false, running: null, progress: null, abort: null });
       }
     },
     cancel() { get().abort?.abort(); },
 
-    paste() { return get()._run((r) => runPaste(get().clipboard, get().scope, get().mode, r)); },
-    sync()  { return get()._run((r) => runSync(get().scope, get().mode, r)); },
-    relative(key, delta) { return get()._run((r) => runRelative(key, delta, r)); },
-    reset() { return get()._run(runReset); },
-    autoTone() { return get()._run((r) => runAuto({ tone: true, wb: false }, r)); },
-    autoWB()   { return get()._run((r) => runAuto({ tone: false, wb: true }, r)); },
-    autoBoth() { return get()._run((r) => runAuto({ tone: true, wb: true }, r)); },
+    paste() { return get()._run("paste", "Paste", (r) => runPaste(get().clipboard, get().scope, get().mode, r)); },
+    sync()  { return get()._run("sync", "Sync", (r) => runSync(get().scope, get().mode, r)); },
+    relative(key, delta) { return get()._run("relative", "Speed Edit", (r) => runRelative(key, delta, r)); },
+    reset() { return get()._run("reset", "Reset", runReset); },
+    autoTone() { return get()._run("autoTone", autoLabel(true, false), (r) => runAuto({ tone: true, wb: false }, r)); },
+    autoWB()   { return get()._run("autoWB", autoLabel(false, true), (r) => runAuto({ tone: false, wb: true }, r)); },
+    autoBoth() { return get()._run("autoBoth", autoLabel(true, true), (r) => runAuto({ tone: true, wb: true }, r)); },
   }));
 }
 
 // ── UI ───────────────────────────────────────────────────────────────────────
-// Generic controls come from the shared core UI kit (`api.ui`) so the panel
-// matches the rest of the app. The remaining inline styles cover only the
-// bespoke bits the kit doesn't provide (collapsible sections, the clipboard
-// chip, the scope checkbox grid): inline styles on CSS variables stay
-// theme-correct without depending on the app's compiled Tailwind classes.
+// Controls, sections and text come from the core kit (`api.ui`,
+// `api.components`). The inline styles cover only layout the kit doesn't (the
+// scope checkbox grid, the failure list), since an extension's own Tailwind
+// classes aren't compiled.
 const S = {
-  wrap: { padding: "10px", display: "flex", flexDirection: "column", gap: "10px", fontSize: "11px", color: "var(--color-text-primary)", userSelect: "none" },
-  head: { display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "center", color: "var(--color-text-secondary)" },
-  src: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
-  chip: { display: "inline-flex", alignItems: "center", gap: "4px", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", padding: "2px 6px", borderRadius: "10px", background: "var(--color-surface-3)", border: "1px solid var(--color-border)", color: "var(--color-text-secondary)" },
-  secHead: { display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", padding: "4px 0", fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--color-text-secondary)", borderBottom: "1px solid var(--color-border)" },
-  secBody: { display: "flex", flexDirection: "column", gap: "8px", paddingTop: "8px" },
-  caret: { width: "9px", display: "inline-block", textAlign: "center", flex: "0 0 auto" },
-  title: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--color-text-secondary)", display: "flex", justifyContent: "space-between", alignItems: "baseline" },
-  grid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "2px 8px" },
-  check: { display: "flex", alignItems: "center", gap: "5px", cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden" },
-  status: { color: "var(--color-text-secondary)", minHeight: "13px" },
-  failures: { display: "flex", flexDirection: "column", gap: "2px", maxHeight: "96px", overflowY: "auto", color: "var(--color-text-secondary)" },
-  failure: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  wrap: { display: "flex", flexDirection: "column" },
+  pad: { padding: "10px 12px", display: "flex", flexDirection: "column", gap: "10px" },
+  head: { display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "center" },
+  clip: { display: "inline-block", maxWidth: "100%", overflow: "hidden" },
+  // Two columns while the longest label ("Crop & transform ⚠", about ten
+  // ems) and its box fit, one otherwise. The width follows the kit's text size,
+  // so Larger text falls to one column before a label clips.
+  grid: (textSm) => ({ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, calc(${textSm} * 10 + 32px)), 1fr))`, gap: "2px 8px" }),
+  cell: { minWidth: 0 },
+  label: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  count: { flex: "0 0 auto" },
+  fill: { flex: "1 0 auto", textAlign: "right" },
+  // Equal halves while both labels fit on one line; once either would wrap
+  // (Larger text in a narrow dock), each takes a full-width line of its own.
+  pair: { flex: "1 1 0", minWidth: "max-content" },
+  failures: { display: "flex", flexDirection: "column", gap: "2px", maxHeight: "96px", overflowY: "auto" },
 };
 
-function Section({ id, title, openByDefault, open, onToggle, right, children }) {
-  const isOpen = open[id] ?? openByDefault;
-  return (
-    <div>
-      <div style={S.secHead} onClick={() => onToggle(id, !isOpen)}>
-        <span style={S.caret}>{isOpen ? "▾" : "▸"}</span>
-        <span style={{ flex: 1 }}>{title}</span>
-        {right}
-      </div>
-      {isOpen && <div style={S.secBody}>{children}</div>}
-    </div>
-  );
-}
-
 function BatchPanel() {
-  if (!api.ui) return h("div", { style: { padding: "10px", fontSize: "11px", color: "var(--color-text-muted)" } }, "Update Safelight to use this panel.");
   const ui = api.ui;
+  const Panel = api.components.Panel;
   const { useState, useEffect } = React;
   const selectedIds = cat()((s) => s.selectedIds);
   const photos = cat()((s) => s.photos);
   const activeId = cat()((s) => s.activePhotoId);
 
-  // Shared store (clipboard / scope / mode / run state).
   const clipboard = store((s) => s.clipboard);
   const scope = store((s) => s.scope);
   const mode = store((s) => s.mode);
   const busy = store((s) => s.busy);
+  const running = store((s) => s.running);
   const progress = store((s) => s.progress);
-  const status = store((s) => s.status);
   const failures = store((s) => s.failures);
   const st = store.getState();
 
@@ -481,11 +328,6 @@ function BatchPanel() {
   useEffect(() => api.settings.onChange(() => setTick((t) => t + 1)), []);
   const s = settings();
 
-  // Collapsible section state (local).
-  const [open, setOpen] = useState({});
-  const onToggle = (id, v) => setOpen((o) => ({ ...o, [id]: v }));
-
-  // Speed Edit local control state.
   const [relKey, setRelKey] = useState(REL_PARAMS[0].key);
   const relDef = REL_BY_KEY.get(relKey);
   const [relAmount, setRelAmount] = useState(relDef.def);
@@ -495,121 +337,138 @@ function BatchPanel() {
   const noGroups = mode === "merge" && scope.size === 0;
   const pct = progress && progress.total ? Math.round((100 * progress.done) / progress.total) : 0;
 
+  const progressOf = (job) => (running === job && progress ? `${progress.done}/${progress.total}…` : null);
+  const relLimit = amountLimit(relDef);
   const speedEdit = (sign) => {
-    const amt = Number(relAmount);
-    if (!busy && selectedIds.size && amt) st.relative(relKey, sign * amt);
+    if (!busy && selectedIds.size) st.relative(relKey, sign * clampAmount(relDef, relAmount));
   };
+  const photoCount = `${selectedIds.size} selected photo${selectedIds.size === 1 ? "" : "s"}`;
 
   return (
     <div style={S.wrap}>
-      <div style={S.head}>
-        <span style={S.src} title={source ? source.filename : ""}>
-          Source: {source ? source.filename : "—"}
-        </span>
-        <span style={{ flex: "0 0 auto" }}>{selectedIds.size} selected</span>
+      <div style={S.pad}>
+        <div style={S.head}>
+          <ui.Text tone="secondary" truncate title={source ? source.filename : ""}>
+            Source: {source ? source.filename : "—"}
+          </ui.Text>
+          <span style={S.count}><ui.Text tone="secondary" truncate>{selectedIds.size} selected</ui.Text></span>
+        </div>
+        {clipboard && (
+          <span title={`Clipboard: ${clipboard.sourceName}`} style={S.clip}>
+            <ui.Badge>📋 {clipboard.sourceName}</ui.Badge>
+          </span>
+        )}
       </div>
-      {clipboard && (
-        <div style={S.chip} title={`Clipboard: ${clipboard.sourceName}`}>
-          📋 <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{clipboard.sourceName}</span>
-        </div>
-      )}
 
-      {/* ── Copy / Paste & Sync ─────────────────────────────────────────── */}
-      <Section id="sync" title="Copy / Paste & Sync" openByDefault open={open} onToggle={onToggle}>
-        <ui.Row gap={6}>
-          <ui.Button full disabled={busy || !activeId} onClick={() => st.copy()} title="Copy the active photo's settings (Ctrl+Shift+C)">Copy</ui.Button>
-          <ui.Button full variant="primary" disabled={busy || !clipboard || !selectedIds.size}
-               onClick={() => st.paste()} title="Paste clipboard to selected photos (Ctrl+Shift+V)">
-            {busy && progress ? `${progress.done}/${progress.total}…` : "Paste"}
+      <Panel title="Copy / Paste & Sync">
+        <ui.Stack gap={8}>
+          <ui.Row gap={6} align="stretch">
+            <ui.Button full disabled={busy || !activeId} onClick={() => st.copy()} title="Copy the active photo's settings">Copy</ui.Button>
+            <ui.Button full variant="primary" disabled={busy || !clipboard || !selectedIds.size || noGroups}
+                 onClick={() => st.paste()} title="Paste clipboard to selected photos">
+              {progressOf("paste") ?? "Paste"}
+            </ui.Button>
+          </ui.Row>
+          <ui.Button full disabled={busy || !syncTargets || noGroups} onClick={() => st.sync()}
+               title="Copy the active photo to the other selected photos (Ctrl+Shift+S)">
+            <span style={S.label}>{progressOf("sync") ? `Syncing ${progressOf("sync")}` : `Sync to ${syncTargets} photo${syncTargets === 1 ? "" : "s"}`}</span>
           </ui.Button>
-        </ui.Row>
-        <ui.Button full disabled={busy || !syncTargets || noGroups} onClick={() => st.sync()}
-             title="Copy the active photo to the other selected photos (Ctrl+Shift+S)">
-          {busy && progress ? `Syncing ${progress.done}/${progress.total}…` : `Sync to ${syncTargets} photo${syncTargets === 1 ? "" : "s"}`}
-        </ui.Button>
 
-        <ui.SegmentedControl
-          value={mode}
-          onChange={(m) => st.setMode(m)}
-          options={[
-            { value: "merge", label: "Merge", title: "Apply only the checked groups" },
-            { value: "replace", label: "Replace", title: "Copy the entire edit recipe" },
-          ]}
-        />
-
-        <div style={S.title}>
-          <span>Scope</span>
-          <ui.Row gap={6}>
-            <ui.Button variant="ghost" size="sm" onClick={() => st.setScope(new Set(GROUPS.map((g) => g.key)))}>All</ui.Button>
-            <ui.Button variant="ghost" size="sm" onClick={() => st.setScope(new Set())}>None</ui.Button>
-            <ui.Button variant="ghost" size="sm" onClick={() => st.setScope(new Set(DEFAULT_GROUPS))}>Default</ui.Button>
-          </ui.Row>
-        </div>
-        <div style={{ ...S.grid, ...(mode === "replace" ? { opacity: 0.45, pointerEvents: "none" } : null) }}>
-          {GROUPS.map((g) => (
-            <label key={g.key} style={S.check} title={g.geo ? "Geometry-dependent — see Geometry safety in settings" : undefined}>
-              <input type="checkbox" checked={scope.has(g.key)} onChange={() => st.toggleGroup(g.key)} />
-              <span>{g.label}{g.geo ? " ⚠" : ""}</span>
-            </label>
-          ))}
-        </div>
-      </Section>
-
-      {/* ── Speed Edit ──────────────────────────────────────────────────── */}
-      {s.showRelative && (
-        <Section id="speed" title="Speed Edit" open={open} onToggle={onToggle}>
-          <ui.Select
-            value={relKey}
-            onChange={(v) => { setRelKey(v); setRelAmount(REL_BY_KEY.get(v).def); }}
-            options={REL_PARAMS.map((p) => ({ value: p.key, label: p.label }))}
+          <ui.SegmentedControl
+            value={mode}
+            onChange={(m) => st.setMode(m)}
+            options={[
+              { value: "merge", label: "Merge", title: "Apply only the checked groups" },
+              { value: "replace", label: "Replace", title: "Copy the entire edit recipe" },
+            ]}
           />
-          <ui.Row gap={6}>
-            <ui.Button disabled={busy || !selectedIds.size} onClick={() => speedEdit(-1)} title={`Subtract from ${selectedIds.size} selected`}>−</ui.Button>
-            <ui.NumberInput
-              value={relAmount}
-              onChange={setRelAmount}
-              step={relDef.step}
-              width="64px"
+
+          <ui.Section title="Scope">
+            <div style={S.grid(ui.tokens.textSm)}>
+              {GROUPS.map((g) => (
+                <div key={g.key} style={S.cell}>
+                  <ui.Checkbox
+                    checked={scope.has(g.key)}
+                    onChange={() => st.toggleGroup(g.key)}
+                    disabled={mode === "replace"}
+                    title={g.geo ? `${g.label}: depends on the photo's size (see Geometry safety in Preferences)` : g.label}
+                    label={<ui.Text tone="secondary" truncate>{g.label}{g.geo ? " ⚠" : ""}</ui.Text>}
+                  />
+                </div>
+              ))}
+            </div>
+            <ui.Row gap={6} wrap justify="flex-end">
+              <ui.Button variant="ghost" size="sm" disabled={mode === "replace"} onClick={() => st.setScope(new Set(GROUPS.map((g) => g.key)))}>All</ui.Button>
+              <ui.Button variant="ghost" size="sm" disabled={mode === "replace"} onClick={() => st.setScope(new Set())}>None</ui.Button>
+              <ui.Button variant="ghost" size="sm" disabled={mode === "replace"} onClick={() => st.setScope(new Set(DEFAULT_GROUPS))}>Default</ui.Button>
+            </ui.Row>
+          </ui.Section>
+        </ui.Stack>
+      </Panel>
+
+      {s.showRelative && (
+        <Panel title="Speed Edit" defaultOpen={false}>
+          <ui.Stack gap={8}>
+            <ui.Select
+              ariaLabel="Speed Edit setting"
+              value={relKey}
+              onChange={(v) => { setRelKey(v); setRelAmount(REL_BY_KEY.get(v).def); }}
+              options={REL_PARAMS.map((p) => ({ value: p.key, label: p.label }))}
             />
-            <ui.Button disabled={busy || !selectedIds.size} onClick={() => speedEdit(1)} title={`Add to ${selectedIds.size} selected`}>+</ui.Button>
-            <span style={{ flex: 1, textAlign: "right", color: "var(--color-text-secondary)" }}>
-              → {selectedIds.size} photo{selectedIds.size === 1 ? "" : "s"}
-            </span>
-          </ui.Row>
-        </Section>
+            <ui.Row gap={6} wrap>
+              <ui.Button disabled={busy || !selectedIds.size} onClick={() => speedEdit(-1)} aria-label="Subtract" title={`Subtract from ${selectedIds.size} selected`}>−</ui.Button>
+              <ui.NumberInput
+                aria-label="Amount"
+                value={relAmount}
+                onChange={(v) => setRelAmount(clampAmount(relDef, v))}
+                step={relDef.step}
+                min={0}
+                max={relLimit}
+                width="64px"
+              />
+              <ui.Button disabled={busy || !selectedIds.size} onClick={() => speedEdit(1)} aria-label="Add" title={`Add to ${selectedIds.size} selected`}>+</ui.Button>
+              <span style={S.fill} title={`Applies to ${photoCount}`}>
+                <ui.Text tone="secondary">→ {selectedIds.size} photo{selectedIds.size === 1 ? "" : "s"}</ui.Text>
+              </span>
+            </ui.Row>
+          </ui.Stack>
+        </Panel>
       )}
 
-      {/* ── Auto ────────────────────────────────────────────────────────── */}
-      <Section id="auto" title="Auto" open={open} onToggle={onToggle}>
-        <ui.Row gap={6}>
-          <ui.Button full disabled={busy || !selectedIds.size} onClick={() => st.autoTone()} title="Auto-correct tone on every selected photo">Auto Tone</ui.Button>
-          <ui.Button full disabled={busy || !selectedIds.size} onClick={() => st.autoWB()} title="Auto white balance on every selected photo">Auto WB</ui.Button>
-        </ui.Row>
-        <ui.Button full variant="primary" disabled={busy || !selectedIds.size} onClick={() => st.autoBoth()}
-             title="Auto tone + white balance on every selected photo">
-          {busy && progress ? `Auto ${progress.done}/${progress.total}…` : `Auto Tone + WB · ${selectedIds.size} selected`}
-        </ui.Button>
-      </Section>
+      <Panel title="Auto" defaultOpen={false}>
+        <ui.Stack gap={8}>
+          <ui.Row gap={6} align="stretch" wrap>
+            <ui.Button style={S.pair} disabled={busy || !selectedIds.size} onClick={() => st.autoTone()} title="Auto-correct tone on every selected photo">Auto Tone</ui.Button>
+            <ui.Button style={S.pair} disabled={busy || !selectedIds.size} onClick={() => st.autoWB()} title="Auto white balance on every selected photo">Auto WB</ui.Button>
+          </ui.Row>
+          <ui.Button full variant="primary" disabled={busy || !selectedIds.size} onClick={() => st.autoBoth()}
+               title={`Auto tone + white balance on the ${photoCount}`}>
+            <span style={S.label}>{progressOf("autoBoth") ? `Auto ${progressOf("autoBoth")}` : autoLabel(true, true)}</span>
+          </ui.Button>
+        </ui.Stack>
+      </Panel>
 
-      {/* ── Reset ───────────────────────────────────────────────────────── */}
-      <Section id="reset" title="Reset" open={open} onToggle={onToggle}>
+      <Panel title="Reset" defaultOpen={false}>
         <ui.Button full disabled={busy || !selectedIds.size} onClick={() => st.reset()}>
           Reset {selectedIds.size} selected
         </ui.Button>
-      </Section>
+      </Panel>
 
-      {busy && progress && (
-        <ui.Row gap={6}>
-          <div style={{ flex: 1 }}><ui.ProgressBar value={pct / 100} /></div>
-          <ui.Button variant="ghost" size="sm" onClick={() => st.cancel()} title="Stop after the photo in progress">Cancel</ui.Button>
-        </ui.Row>
-      )}
-      <div style={S.status}>{status}</div>
-      {failures.length > 0 && (
-        <div style={S.failures}>
-          {failures.map((f, i) => (
-            <span key={i} style={S.failure} title={`${f.filename}: ${f.reason}`}>{f.filename}: {f.reason}</span>
-          ))}
+      {((busy && progress) || failures.length > 0) && (
+        <div style={S.pad}>
+          {busy && progress && (
+            <ui.Row gap={6}>
+              <div style={{ flex: 1 }}><ui.ProgressBar value={pct / 100} /></div>
+              <ui.Button variant="ghost" size="sm" onClick={() => st.cancel()} title="Stop after the photo in progress">Cancel</ui.Button>
+            </ui.Row>
+          )}
+          {failures.length > 0 && (
+            <div style={S.failures}>
+              {failures.map((f, i) => (
+                <ui.Text key={i} tone="secondary" truncate title={`${f.filename}: ${f.reason}`}>{f.filename}: {f.reason}</ui.Text>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -622,7 +481,7 @@ export function activate(_api) {
   React = api.react;
   store = makeStore();
 
-  // Keep the visible mode in sync if syncMode is changed from the settings dialogue.
+  // Keep the visible mode in sync if Default mode is changed in Preferences.
   api.settings.onChange((key, value) => {
     if (key === "syncMode" && store.getState().mode !== value) {
       store.setState({ mode: value === "replace" ? "replace" : "merge" });
@@ -636,9 +495,8 @@ export function activate(_api) {
     defaultDock: { module: "library", direction: "right", order: 2, width: 280, height: 360 },
   });
 
-  // Lightroom-matching shortcuts (rebindable under Preferences ▸ Shortcuts).
-  api.registerKeybinding({ id: "batch-tools.copy",  label: "Batch: Copy settings",  category: "Develop", defaultCombo: "Ctrl+Shift+C", handler: () => store.getState().copy() });
-  api.registerKeybinding({ id: "batch-tools.paste", label: "Batch: Paste settings", category: "Develop", defaultCombo: "Ctrl+Shift+V", handler: () => store.getState().paste() });
+  api.registerKeybinding({ id: "batch-tools.copy",  label: "Batch: Copy settings",  category: "Develop", defaultCombo: "", handler: () => store.getState().copy() });
+  api.registerKeybinding({ id: "batch-tools.paste", label: "Batch: Paste settings", category: "Develop", defaultCombo: "", handler: () => store.getState().paste() });
   api.registerKeybinding({ id: "batch-tools.sync",  label: "Batch: Sync settings",  category: "Develop", defaultCombo: "Ctrl+Shift+S", handler: () => store.getState().sync() });
 
   api.registerSettings({
@@ -660,7 +518,7 @@ export function activate(_api) {
         label: "Geometry safety",
         type: "boolean",
         default: true,
-        hint: "Skip crop, transform, masks and heal/clone on photos whose dimensions differ from the source.",
+        hint: "Skip crop, transform, masks and heal/clone on photos whose dimensions differ from the source. In Replace, those photos also keep their own settings for extension tools tied to one photo's framing.",
       },
       {
         key: "confirmAbove",
@@ -678,7 +536,7 @@ export function activate(_api) {
         type: "string",
         default: "Batch sync",
         placeholder: "Batch sync",
-        hint: "Label written into each photo's edit history.",
+        hint: "Names the history step Sync and Paste add to each photo. Auto, Speed Edit and Reset name their steps for what they did.",
       },
       {
         key: "rememberGroups",

@@ -24,6 +24,19 @@ export function nudge(def, value, delta) {
   return Math.min(def.max, Math.max(def.min, (value ?? def.neutral ?? 0) + delta));
 }
 
+/** The largest amount worth asking for: one that crosses the whole range. */
+export const amountLimit = (def) => def.max - def.min;
+
+/** An amount kept between 0 and amountLimit. */
+export const clampAmount = (def, amount) => Math.min(amountLimit(def), Math.max(0, Number(amount) || 0));
+
+/** A photo's history label for a nudge, naming the change it got, which the
+ *  clamp can make smaller than the amount asked for. */
+export function nudgeLabel(def, before, after) {
+  const change = Number((after - (before ?? def.neutral ?? 0)).toFixed(2));
+  return `${def.label} ${change > 0 ? "+" : ""}${change}`;
+}
+
 const reasonOf = (e) => (e instanceof Error ? e.message : String(e)) || "Unknown error";
 
 /** Visit each photo in turn, stopping before the next one once `signal`
@@ -43,26 +56,6 @@ export async function runTargets(ids, visit, { nameOf = (id) => id, signal, onPr
     await new Promise((r) => setTimeout(r, 0)); // keep the UI responsive
   }
   return { done: visited - failures.length, total: ids.length, failures, cancelled: visited < ids.length };
-}
-
-/** Run the auto `steps` against fresh measurements until each reports done or
- *  `cap` passes run out. Throws when a measurement fails, so a photo is never
- *  committed from params it wasn't measured with. */
-export async function settleAuto(start, { cap, steps, measure }) {
-  let p = { ...start };
-  let pending = steps;
-  for (let i = 0; i < cap && pending.length; i++) {
-    const hist = await measure(p);
-    if (!hist) throw new Error("Couldn't render the photo to measure it.");
-    const next = [];
-    for (const step of pending) {
-      const { done, ...patch } = step(hist, p);
-      p = { ...p, ...patch };
-      if (!done) next.push(step);
-    }
-    pending = next;
-  }
-  return p;
 }
 
 export function summary(res) {
