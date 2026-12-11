@@ -192,7 +192,8 @@ test("the clipboard shows as a kit badge with the source name in its tooltip", (
     const tree = BatchPanel();
     const [badge] = all(tree, (n) => n.type === ui.Badge);
     assert.ok(badge);
-    assert.match(text(badge), /A\.CR3/);
+    assert.equal(text(badge), "Copied from A.CR3");
+    assert.doesNotMatch(text(tree), /\p{Extended_Pictographic}/u, "no colour emoji (#369)");
     assert.ok(all(tree, (n) => n.props.title === "Clipboard: A.CR3" && all(n, (c) => c === badge).length).length);
   } finally {
     store.setState({ clipboard: null });

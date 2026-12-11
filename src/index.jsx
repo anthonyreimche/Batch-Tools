@@ -355,7 +355,7 @@ function BatchPanel() {
         </div>
         {clipboard && (
           <span title={`Clipboard: ${clipboard.sourceName}`} style={S.clip}>
-            <ui.Badge>📋 {clipboard.sourceName}</ui.Badge>
+            <ui.Badge>Copied from {clipboard.sourceName}</ui.Badge>
           </span>
         )}
       </div>
