@@ -1,0 +1,30 @@
+{
+  "Apply settings to {count} photos?": {
+    "one": "Apply settings to {count} photo?",
+    "other": "Apply settings to {count} photos?"
+  },
+  "Reset edits on {count} photos? Each photo returns to its original state. You can undo this from its edit history.": {
+    "one": "Reset edits on {count} photo? Each photo returns to its original state. You can undo this from its edit history.",
+    "other": "Reset edits on {count} photos? Each photo returns to its original state. You can undo this from its edit history."
+  },
+  "Auto-correct {count} photos? Each is rendered a few times, so this may take a moment.": {
+    "one": "Auto-correct {count} photo? Each is rendered a few times, so this may take a moment.",
+    "other": "Auto-correct {count} photos? Each is rendered a few times, so this may take a moment."
+  },
+  "Sync to {count} photos": {
+    "one": "Sync to {count} photo",
+    "other": "Sync to {count} photos"
+  },
+  "Applies to {count} selected photos": {
+    "one": "Applies to {count} selected photo",
+    "other": "Applies to {count} selected photos"
+  },
+  "→ {count} photos": {
+    "one": "→ {count} photo",
+    "other": "→ {count} photos"
+  },
+  "Auto tone + white balance on the {count} selected photos": {
+    "one": "Auto tone + white balance on the {count} selected photo",
+    "other": "Auto tone + white balance on the {count} selected photos"
+  }
+}

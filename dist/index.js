@@ -95,25 +95,6 @@ function perImageTest(fields, descriptors) {
   return (k) => !globalKeys.has(k) && !globals.some((s) => k.startsWith(`${s}.`)) && (keys.has(k) || stages.some((s) => k.startsWith(`${s}.`)) || [...owners].some((o) => ownedBy(k, o)));
 }
 
-// src/confirm.js
-var photos = (n) => `${n} photo${n === 1 ? "" : "s"}`;
-var confirmApply = (ui, count) => ui.confirmDialog({
-  title: "Apply settings",
-  message: `Apply settings to ${photos(count)}?`,
-  confirmLabel: "Apply"
-});
-var confirmReset = (ui, count) => ui.confirmDialog({
-  title: "Reset edits",
-  message: `Reset edits on ${photos(count)}? Each photo returns to its original state. You can undo this from its edit history.`,
-  confirmLabel: "Reset",
-  variant: "danger"
-});
-var confirmAuto = (ui, count) => ui.confirmDialog({
-  title: "Auto-correct photos",
-  message: `Auto-correct ${photos(count)}? Each is rendered a few times, so this may take a moment.`,
-  confirmLabel: "Auto-correct"
-});
-
 // src/batch.js
 var REL_PARAMS = [
   { key: "exposure", label: "Exposure (EV)", min: -5, max: 5, step: 0.5, def: 0.5 },
@@ -137,8 +118,8 @@ function nudgeLabel(def, before, after) {
   const change = Number((after - (before ?? def.neutral ?? 0)).toFixed(2));
   return `${def.label} ${change > 0 ? "+" : ""}${change}`;
 }
-var reasonOf = (e) => (e instanceof Error ? e.message : String(e)) || "Unknown error";
-async function runTargets(ids, visit, { nameOf = (id) => id, signal, onProgress } = {}) {
+var fill = (key, values) => key.replace(/\{(\w+)\}/g, (token, name) => values?.[name] === void 0 ? token : String(values[name]));
+async function runTargets(ids, visit, { nameOf = (id) => id, signal, onProgress, t = fill } = {}) {
   let visited = 0;
   const failures = [];
   for (const id of ids) {
@@ -146,7 +127,7 @@ async function runTargets(ids, visit, { nameOf = (id) => id, signal, onProgress 
     try {
       await visit(id);
     } catch (e) {
-      failures.push({ filename: nameOf(id), reason: reasonOf(e) });
+      failures.push({ filename: nameOf(id), reason: (e instanceof Error ? e.message : String(e)) || t("Unknown error") });
     }
     visited++;
     if (onProgress) onProgress(visited, ids.length);
@@ -154,12 +135,32 @@ async function runTargets(ids, visit, { nameOf = (id) => id, signal, onProgress 
   }
   return { done: visited - failures.length, total: ids.length, failures, cancelled: visited < ids.length };
 }
-function summary(res) {
-  let msg = res.cancelled ? `Cancelled after ${res.done}/${res.total}.` : `Done: ${res.done}/${res.total}.`;
-  if (res.geoSkipped) msg += ` Geometry skipped on ${res.geoSkipped} (size differs).`;
-  if (res.failures.length) msg += ` ${res.failures.length} failed.`;
-  return msg;
+function summary(res, t = fill) {
+  const { done, total } = res;
+  const sentences = [res.cancelled ? t("Cancelled after {done}/{total}.", { done, total }) : t("Done: {done}/{total}.", { done, total })];
+  if (res.geoSkipped) sentences.push(t("Geometry skipped on {count} (size differs).", { count: res.geoSkipped }));
+  if (res.failures.length) sentences.push(t("{count} failed.", { count: res.failures.length }));
+  return sentences.join(" ");
 }
+
+// src/confirm.js
+var english = (key, values) => fill(values?.count === 1 ? key.replace("{count} photos", "{count} photo") : key, values);
+var confirmApply = (ui, count, t = english) => ui.confirmDialog({
+  title: t("Apply settings"),
+  message: t("Apply settings to {count} photos?", { count }),
+  confirmLabel: t("Apply")
+});
+var confirmReset = (ui, count, t = english) => ui.confirmDialog({
+  title: t("Reset edits"),
+  message: t("Reset edits on {count} photos? Each photo returns to its original state. You can undo this from its edit history.", { count }),
+  confirmLabel: t("Reset"),
+  variant: "danger"
+});
+var confirmAuto = (ui, count, t = english) => ui.confirmDialog({
+  title: t("Auto-correct photos"),
+  message: t("Auto-correct {count} photos? Each is rendered a few times, so this may take a moment.", { count }),
+  confirmLabel: t("Auto-correct")
+});
 
 // src/index.jsx
 var api = null;
@@ -191,7 +192,7 @@ async function forEachTarget(ids, restoreId, fn, { onProgress, signal }) {
     return await runTargets(ids, async (id) => {
       await loadEditFull(id);
       await fn(id, d.getState().params);
-    }, { nameOf, signal, onProgress });
+    }, { nameOf, signal, onProgress, t: api.i18n.t });
   } finally {
     if (restoreId) await loadEditFull(restoreId);
   }
@@ -206,9 +207,9 @@ async function applyRecipe({ src, srcBag, srcKeys, srcDims, srcId, label, scopeS
   const c = cat().getState();
   const byId = new Map(c.photos.map((p) => [p.id, p]));
   const ids = [...c.selectedIds].filter((id) => id !== srcId && byId.has(id));
-  if (!ids.length) return { error: srcId ? "Select at least one other photo." : "No photos selected." };
-  if (mode === "merge" && !scopeSet.size) return { error: "No groups checked." };
-  if (s.confirmAbove > 0 && ids.length > s.confirmAbove && !await confirmApply(api.ui, ids.length)) return null;
+  if (!ids.length) return { error: srcId ? api.i18n.t("Select at least one other photo.") : api.i18n.t("No photos selected.") };
+  if (mode === "merge" && !scopeSet.size) return { error: api.i18n.t("No groups checked.") };
+  if (s.confirmAbove > 0 && ids.length > s.confirmAbove && !await confirmApply(api.ui, ids.length, api.i18n.t)) return null;
   const isComputed = (k) => api.params.get(k)?.computed === true;
   const isListed = (k) => api.params.get(k) != null;
   const isPerImage = perImageTest(api.presets.fields(src, srcBag ?? {}), api.params.list());
@@ -230,7 +231,7 @@ async function applyRecipe({ src, srcBag, srcKeys, srcDims, srcId, label, scopeS
 async function runSync(scopeSet, mode, run) {
   const c = cat().getState();
   const sourceId = c.activePhotoId;
-  if (!sourceId) return { error: "No active photo to copy from." };
+  if (!sourceId) return { error: api.i18n.t("No active photo to copy from.") };
   if (dev().getState().photoId !== sourceId) await loadEditFull(sourceId);
   const src = deepClone(dev().getState().params);
   const srcBag = deepClone(dev().getState().paramBag);
@@ -239,7 +240,7 @@ async function runSync(scopeSet, mode, run) {
   return applyRecipe({ src, srcBag, srcKeys, srcDims: srcPhoto, srcId: sourceId, label: settings().historyLabel, scopeSet, mode }, run);
 }
 async function runPaste(clipboard, scopeSet, mode, run) {
-  if (!clipboard) return { error: "Clipboard is empty \u2014 copy settings first." };
+  if (!clipboard) return { error: api.i18n.t("Clipboard is empty \u2014 copy settings first.") };
   const srcDims = clipboard.width && clipboard.height ? { width: clipboard.width, height: clipboard.height } : null;
   return applyRecipe({
     src: clipboard.params,
@@ -255,8 +256,8 @@ async function runPaste(clipboard, scopeSet, mode, run) {
 async function runRelative(paramKey, delta, run) {
   const c = cat().getState();
   const ids = [...c.selectedIds];
-  if (!ids.length) return { error: "No photos selected." };
-  if (!delta) return { error: "Amount is 0." };
+  if (!ids.length) return { error: api.i18n.t("No photos selected.") };
+  if (!delta) return { error: api.i18n.t("Amount is 0.") };
   const def = REL_BY_KEY.get(paramKey);
   const restoreId = c.activePhotoId || dev().getState().photoId;
   return forEachTarget(ids, restoreId, async (id, cur) => {
@@ -268,8 +269,8 @@ async function runRelative(paramKey, delta, run) {
 async function runReset(run) {
   const c = cat().getState();
   const ids = [...c.selectedIds];
-  if (!ids.length) return { error: "No photos selected." };
-  if (!await confirmReset(api.ui, ids.length)) return null;
+  if (!ids.length) return { error: api.i18n.t("No photos selected.") };
+  if (!await confirmReset(api.ui, ids.length, api.i18n.t)) return null;
   const restoreId = c.activePhotoId || dev().getState().photoId;
   return forEachTarget(ids, restoreId, async () => {
     await dev().getState().reset();
@@ -280,8 +281,8 @@ async function runAuto({ tone, wb }, run) {
   const s = settings();
   const c = cat().getState();
   const ids = [...c.selectedIds];
-  if (!ids.length) return { error: "No photos selected." };
-  if (s.confirmAbove > 0 && ids.length > s.confirmAbove && !await confirmAuto(api.ui, ids.length)) return null;
+  if (!ids.length) return { error: api.i18n.t("No photos selected.") };
+  if (s.confirmAbove > 0 && ids.length > s.confirmAbove && !await confirmAuto(api.ui, ids.length, api.i18n.t)) return null;
   const label = autoLabel(tone, wb);
   const restoreId = c.activePhotoId || dev().getState().photoId;
   return forEachTarget(ids, restoreId, async (id, cur) => {
@@ -291,7 +292,7 @@ async function runAuto({ tone, wb }, run) {
       params: cur,
       paramBag: dev().getState().paramBag
     });
-    if (!reached) throw new Error("Couldn't render the photo to measure it.");
+    if (!reached) throw new Error(api.i18n.t("Couldn't render the photo to measure it."));
     if (Object.keys(reached).some((k) => reached[k] !== cur[k])) await commitParams({ ...cur, ...reached }, label);
   }, run);
 }
@@ -329,7 +330,7 @@ function makeStore() {
       const c = cat().getState();
       const sourceId = c.activePhotoId;
       if (!sourceId) {
-        api.ui.notify({ message: "No active photo to copy from.", tone: "warning" });
+        api.ui.notify({ message: api.i18n.t("No active photo to copy from."), tone: "warning" });
         return;
       }
       const photo = c.photos.find((p) => p.id === sourceId);
@@ -345,7 +346,7 @@ function makeStore() {
         params = deepClone(d.getState().params);
         paramBag = deepClone(d.getState().paramBag);
       }
-      const name = photo ? photo.filename : "photo";
+      const name = photo ? photo.filename : api.i18n.t("photo");
       set({
         clipboard: {
           params,
@@ -356,10 +357,13 @@ function makeStore() {
           height: photo?.height
         }
       });
-      api.ui.notify({ message: `Copied settings from ${name}.`, tone: "success" });
+      api.ui.notify({ message: api.i18n.t("Copied settings from {name}.", { name }), tone: "success" });
     },
+    // `label` is English, as the history keeps it; the notice shows it translated.
     async _run(running, label, job) {
       if (get().busy) return;
+      const t = api.i18n.t;
+      const shown = t(label);
       const abort = new AbortController();
       set({ busy: true, running, failures: [], progress: null, abort });
       let notice = null;
@@ -371,19 +375,19 @@ function makeStore() {
         const res = await job({
           onProgress: (done, total) => {
             set({ progress: { done, total } });
-            tell({ message: `${label}\u2026`, progress: total ? done / total : 0 });
+            tell({ message: `${shown}\u2026`, progress: total ? done / total : 0 });
           },
           signal: abort.signal
         });
-        if (res == null) tell({ message: "Cancelled.", tone: "info", progress: null });
+        if (res == null) tell({ message: t("Cancelled."), tone: "info", progress: null });
         else if (res.error) tell({ message: res.error, tone: "warning", progress: null });
         else {
           set({ failures: res.failures });
           const tone = res.failures.length ? "warning" : res.cancelled ? "info" : "success";
-          tell({ message: summary(res), tone, progress: null });
+          tell({ message: summary(res, t), tone, progress: null });
         }
       } catch (e) {
-        tell({ message: "Error: " + (e instanceof Error ? e.message : String(e)), tone: "error", progress: null });
+        tell({ message: t("Error: {message}", { message: e instanceof Error ? e.message : String(e) }), tone: "error", progress: null });
       } finally {
         set({ busy: false, running: null, progress: null, abort: null });
       }
@@ -436,8 +440,9 @@ function BatchPanel() {
   const ui = api.ui;
   const Panel = api.components.Panel;
   const { useState, useEffect } = React;
+  const t = api.i18n.useT();
   const selectedIds = cat()((s2) => s2.selectedIds);
-  const photos2 = cat()((s2) => s2.photos);
+  const photos = cat()((s2) => s2.photos);
   const activeId = cat()((s2) => s2.activePhotoId);
   const clipboard = store((s2) => s2.clipboard);
   const scope = store((s2) => s2.scope);
@@ -448,12 +453,12 @@ function BatchPanel() {
   const failures = store((s2) => s2.failures);
   const st = store.getState();
   const [, setTick] = useState(0);
-  useEffect(() => api.settings.onChange(() => setTick((t) => t + 1)), []);
+  useEffect(() => api.settings.onChange(() => setTick((t2) => t2 + 1)), []);
   const s = settings();
   const [relKey, setRelKey] = useState(REL_PARAMS[0].key);
   const relDef = REL_BY_KEY.get(relKey);
   const [relAmount, setRelAmount] = useState(relDef.def);
-  const source = photos2.find((p) => p.id === activeId);
+  const source = photos.find((p) => p.id === activeId);
   const syncTargets = activeId ? [...selectedIds].filter((id) => id !== activeId).length : 0;
   const noGroups = mode === "merge" && scope.size === 0;
   const pct = progress && progress.total ? Math.round(100 * progress.done / progress.total) : 0;
@@ -462,60 +467,60 @@ function BatchPanel() {
   const speedEdit = (sign) => {
     if (!busy && selectedIds.size) st.relative(relKey, sign * clampAmount(relDef, relAmount));
   };
-  const photoCount = `${selectedIds.size} selected photo${selectedIds.size === 1 ? "" : "s"}`;
-  return /* @__PURE__ */ h("div", { style: S.wrap }, /* @__PURE__ */ h("div", { style: S.pad }, /* @__PURE__ */ h("div", { style: S.head }, /* @__PURE__ */ h(ui.Text, { tone: "secondary", truncate: true, title: source ? source.filename : "" }, "Source: ", source ? source.filename : "\u2014"), /* @__PURE__ */ h("span", { style: S.count }, /* @__PURE__ */ h(ui.Text, { tone: "secondary", truncate: true }, selectedIds.size, " selected"))), clipboard && /* @__PURE__ */ h("span", { title: `Clipboard: ${clipboard.sourceName}`, style: S.clip }, /* @__PURE__ */ h(ui.Badge, null, "Copied from ", clipboard.sourceName))), /* @__PURE__ */ h(Panel, { title: "Copy / Paste & Sync" }, /* @__PURE__ */ h(ui.Stack, { gap: 8 }, /* @__PURE__ */ h(ui.Row, { gap: 6, align: "stretch" }, /* @__PURE__ */ h(ui.Button, { full: true, disabled: busy || !activeId, onClick: () => st.copy(), title: "Copy the active photo's settings" }, "Copy"), /* @__PURE__ */ h(
+  const count = selectedIds.size;
+  return /* @__PURE__ */ h("div", { style: S.wrap }, /* @__PURE__ */ h("div", { style: S.pad }, /* @__PURE__ */ h("div", { style: S.head }, /* @__PURE__ */ h(ui.Text, { tone: "secondary", truncate: true, title: source ? source.filename : "" }, t("Source: {name}", { name: source ? source.filename : "\u2014" })), /* @__PURE__ */ h("span", { style: S.count }, /* @__PURE__ */ h(ui.Text, { tone: "secondary", truncate: true }, t("{count} selected", { count })))), clipboard && /* @__PURE__ */ h("span", { title: t("Clipboard: {name}", { name: clipboard.sourceName }), style: S.clip }, /* @__PURE__ */ h(ui.Badge, null, t("Copied from {name}", { name: clipboard.sourceName })))), /* @__PURE__ */ h(Panel, { id: "Copy / Paste & Sync", title: t("Copy / Paste & Sync") }, /* @__PURE__ */ h(ui.Stack, { gap: 8 }, /* @__PURE__ */ h(ui.Row, { gap: 6, align: "stretch" }, /* @__PURE__ */ h(ui.Button, { full: true, disabled: busy || !activeId, onClick: () => st.copy(), title: t("Copy the active photo's settings") }, t("Copy")), /* @__PURE__ */ h(
     ui.Button,
     {
       full: true,
       variant: "primary",
       disabled: busy || !clipboard || !selectedIds.size || noGroups,
       onClick: () => st.paste(),
-      title: "Paste clipboard to selected photos"
+      title: t("Paste clipboard to selected photos")
     },
-    progressOf("paste") ?? "Paste"
+    progressOf("paste") ?? t("Paste")
   )), /* @__PURE__ */ h(
     ui.Button,
     {
       full: true,
       disabled: busy || !syncTargets || noGroups,
       onClick: () => st.sync(),
-      title: "Copy the active photo to the other selected photos (Ctrl+Shift+S)"
+      title: t("Copy the active photo to the other selected photos (Ctrl+Shift+S)")
     },
-    /* @__PURE__ */ h("span", { style: S.label }, progressOf("sync") ? `Syncing ${progressOf("sync")}` : `Sync to ${syncTargets} photo${syncTargets === 1 ? "" : "s"}`)
+    /* @__PURE__ */ h("span", { style: S.label }, progressOf("sync") ? t("Syncing {progress}", { progress: progressOf("sync") }) : t("Sync to {count} photos", { count: syncTargets }))
   ), /* @__PURE__ */ h(
     ui.SegmentedControl,
     {
       value: mode,
       onChange: (m) => st.setMode(m),
       options: [
-        { value: "merge", label: "Merge", title: "Apply only the checked groups" },
-        { value: "replace", label: "Replace", title: "Copy the entire edit recipe" }
+        { value: "merge", label: t("Merge"), title: t("Apply only the checked groups") },
+        { value: "replace", label: t("Replace"), title: t("Copy the entire edit recipe") }
       ]
     }
-  ), /* @__PURE__ */ h(ui.Section, { title: "Scope" }, /* @__PURE__ */ h("div", { style: S.grid(ui.tokens.textSm) }, GROUPS.map((g) => /* @__PURE__ */ h("div", { key: g.key, style: S.cell }, /* @__PURE__ */ h(
+  ), /* @__PURE__ */ h(ui.Section, { title: t("Scope") }, /* @__PURE__ */ h("div", { style: S.grid(ui.tokens.textSm) }, GROUPS.map((g) => /* @__PURE__ */ h("div", { key: g.key, style: S.cell }, /* @__PURE__ */ h(
     ui.Checkbox,
     {
       checked: scope.has(g.key),
       onChange: () => st.toggleGroup(g.key),
       disabled: mode === "replace",
-      title: g.geo ? `${g.label}: depends on the photo's size (see Geometry safety in Preferences)` : g.label,
-      label: /* @__PURE__ */ h(ui.Text, { tone: "secondary", truncate: true }, g.label, g.geo ? " \u26A0" : "")
+      title: g.geo ? t("{group}: depends on the photo's size (see Geometry safety in Preferences)", { group: t(g.label) }) : t(g.label),
+      label: /* @__PURE__ */ h(ui.Text, { tone: "secondary", truncate: true }, t(g.label), g.geo ? " \u26A0" : "")
     }
-  )))), /* @__PURE__ */ h(ui.Row, { gap: 6, wrap: true, justify: "flex-end" }, /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", disabled: mode === "replace", onClick: () => st.setScope(new Set(GROUPS.map((g) => g.key))) }, "All"), /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", disabled: mode === "replace", onClick: () => st.setScope(/* @__PURE__ */ new Set()) }, "None"), /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", disabled: mode === "replace", onClick: () => st.setScope(new Set(DEFAULT_GROUPS)) }, "Default"))))), s.showRelative && /* @__PURE__ */ h(Panel, { title: "Speed Edit", defaultOpen: false }, /* @__PURE__ */ h(ui.Stack, { gap: 8 }, /* @__PURE__ */ h(
+  )))), /* @__PURE__ */ h(ui.Row, { gap: 6, wrap: true, justify: "flex-end" }, /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", disabled: mode === "replace", onClick: () => st.setScope(new Set(GROUPS.map((g) => g.key))) }, t("All")), /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", disabled: mode === "replace", onClick: () => st.setScope(/* @__PURE__ */ new Set()) }, t("None")), /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", disabled: mode === "replace", onClick: () => st.setScope(new Set(DEFAULT_GROUPS)) }, t("Default")))))), s.showRelative && /* @__PURE__ */ h(Panel, { id: "Speed Edit", title: t("Speed Edit"), defaultOpen: false }, /* @__PURE__ */ h(ui.Stack, { gap: 8 }, /* @__PURE__ */ h(
     ui.Select,
     {
-      ariaLabel: "Speed Edit setting",
+      ariaLabel: t("Speed Edit setting"),
       value: relKey,
       onChange: (v) => {
         setRelKey(v);
         setRelAmount(REL_BY_KEY.get(v).def);
       },
-      options: REL_PARAMS.map((p) => ({ value: p.key, label: p.label }))
+      options: REL_PARAMS.map((p) => ({ value: p.key, label: t(p.label) }))
     }
-  ), /* @__PURE__ */ h(ui.Row, { gap: 6, wrap: true }, /* @__PURE__ */ h(ui.Button, { disabled: busy || !selectedIds.size, onClick: () => speedEdit(-1), "aria-label": "Subtract", title: `Subtract from ${selectedIds.size} selected` }, "\u2212"), /* @__PURE__ */ h(
+  ), /* @__PURE__ */ h(ui.Row, { gap: 6, wrap: true }, /* @__PURE__ */ h(ui.Button, { disabled: busy || !selectedIds.size, onClick: () => speedEdit(-1), "aria-label": t("Subtract"), title: t("Subtract from {count} selected", { count }) }, "\u2212"), /* @__PURE__ */ h(
     ui.NumberInput,
     {
-      "aria-label": "Amount",
+      "aria-label": t("Amount"),
       value: relAmount,
       onChange: (v) => setRelAmount(clampAmount(relDef, v)),
       step: relDef.step,
@@ -523,17 +528,17 @@ function BatchPanel() {
       max: relLimit,
       width: "64px"
     }
-  ), /* @__PURE__ */ h(ui.Button, { disabled: busy || !selectedIds.size, onClick: () => speedEdit(1), "aria-label": "Add", title: `Add to ${selectedIds.size} selected` }, "+"), /* @__PURE__ */ h("span", { style: S.fill, title: `Applies to ${photoCount}` }, /* @__PURE__ */ h(ui.Text, { tone: "secondary" }, "\u2192 ", selectedIds.size, " photo", selectedIds.size === 1 ? "" : "s"))))), /* @__PURE__ */ h(Panel, { title: "Auto", defaultOpen: false }, /* @__PURE__ */ h(ui.Stack, { gap: 8 }, /* @__PURE__ */ h(ui.Row, { gap: 6, align: "stretch", wrap: true }, /* @__PURE__ */ h(ui.Button, { style: S.pair, disabled: busy || !selectedIds.size, onClick: () => st.autoTone(), title: "Auto-correct tone on every selected photo" }, "Auto Tone"), /* @__PURE__ */ h(ui.Button, { style: S.pair, disabled: busy || !selectedIds.size, onClick: () => st.autoWB(), title: "Auto white balance on every selected photo" }, "Auto WB")), /* @__PURE__ */ h(
+  ), /* @__PURE__ */ h(ui.Button, { disabled: busy || !selectedIds.size, onClick: () => speedEdit(1), "aria-label": t("Add"), title: t("Add to {count} selected", { count }) }, "+"), /* @__PURE__ */ h("span", { style: S.fill, title: t("Applies to {count} selected photos", { count }) }, /* @__PURE__ */ h(ui.Text, { tone: "secondary" }, t("\u2192 {count} photos", { count })))))), /* @__PURE__ */ h(Panel, { id: "Auto", title: t("Auto"), defaultOpen: false }, /* @__PURE__ */ h(ui.Stack, { gap: 8 }, /* @__PURE__ */ h(ui.Row, { gap: 6, align: "stretch", wrap: true }, /* @__PURE__ */ h(ui.Button, { style: S.pair, disabled: busy || !selectedIds.size, onClick: () => st.autoTone(), title: t("Auto-correct tone on every selected photo") }, t("Auto Tone")), /* @__PURE__ */ h(ui.Button, { style: S.pair, disabled: busy || !selectedIds.size, onClick: () => st.autoWB(), title: t("Auto white balance on every selected photo") }, t("Auto WB"))), /* @__PURE__ */ h(
     ui.Button,
     {
       full: true,
       variant: "primary",
       disabled: busy || !selectedIds.size,
       onClick: () => st.autoBoth(),
-      title: `Auto tone + white balance on the ${photoCount}`
+      title: t("Auto tone + white balance on the {count} selected photos", { count })
     },
-    /* @__PURE__ */ h("span", { style: S.label }, progressOf("autoBoth") ? `Auto ${progressOf("autoBoth")}` : autoLabel(true, true))
-  ))), /* @__PURE__ */ h(Panel, { title: "Reset", defaultOpen: false }, /* @__PURE__ */ h(ui.Button, { full: true, disabled: busy || !selectedIds.size, onClick: () => st.reset() }, "Reset ", selectedIds.size, " selected")), (busy && progress || failures.length > 0) && /* @__PURE__ */ h("div", { style: S.pad }, busy && progress && /* @__PURE__ */ h(ui.Row, { gap: 6 }, /* @__PURE__ */ h("div", { style: { flex: 1 } }, /* @__PURE__ */ h(ui.ProgressBar, { value: pct / 100 })), /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", onClick: () => st.cancel(), title: "Stop after the photo in progress" }, "Cancel")), failures.length > 0 && /* @__PURE__ */ h("div", { style: S.failures }, failures.map((f, i) => /* @__PURE__ */ h(ui.Text, { key: i, tone: "secondary", truncate: true, title: `${f.filename}: ${f.reason}` }, f.filename, ": ", f.reason)))));
+    /* @__PURE__ */ h("span", { style: S.label }, progressOf("autoBoth") ? t("Auto {progress}", { progress: progressOf("autoBoth") }) : t(autoLabel(true, true)))
+  ))), /* @__PURE__ */ h(Panel, { id: "Reset", title: t("Reset"), defaultOpen: false }, /* @__PURE__ */ h(ui.Button, { full: true, disabled: busy || !selectedIds.size, onClick: () => st.reset() }, t("Reset {count} selected", { count }))), (busy && progress || failures.length > 0) && /* @__PURE__ */ h("div", { style: S.pad }, busy && progress && /* @__PURE__ */ h(ui.Row, { gap: 6 }, /* @__PURE__ */ h("div", { style: { flex: 1 } }, /* @__PURE__ */ h(ui.ProgressBar, { value: pct / 100 })), /* @__PURE__ */ h(ui.Button, { variant: "ghost", size: "sm", onClick: () => st.cancel(), title: t("Stop after the photo in progress") }, t("Cancel"))), failures.length > 0 && /* @__PURE__ */ h("div", { style: S.failures }, failures.map((f, i) => /* @__PURE__ */ h(ui.Text, { key: i, tone: "secondary", truncate: true, title: t("{filename}: {reason}", f) }, t("{filename}: {reason}", f))))));
 }
 function activate(_api) {
   api = _api;

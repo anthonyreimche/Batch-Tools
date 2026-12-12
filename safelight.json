@@ -1,9 +1,12 @@
 {
   "id": "batch-tools",
   "name": "Batch Tools",
-  "version": "1.4.3",
-  "minAppVersion": "3.2.9",
+  "version": "1.5.0",
+  "minAppVersion": "3.2.11",
   "description": "Batch editing: copy/paste an adjustments clipboard, selective sync, batch auto tone/white balance, speed-edit nudges and bulk reset.",
   "author": "Anthony Reimche",
-  "main": "dist/index.js"
+  "main": "dist/index.js",
+  "languages": {
+    "available": ["en", "fr", "de", "zh-Hans", "zh-Hant"]
+  }
 }

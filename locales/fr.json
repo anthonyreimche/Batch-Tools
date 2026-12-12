@@ -1,0 +1,149 @@
+{
+  "Batch": "Traitement par lots",
+  "Batch: Copy settings": "Traitement par lots : copier les réglages",
+  "Batch: Paste settings": "Traitement par lots : coller les réglages",
+  "Batch: Sync settings": "Traitement par lots : synchroniser les réglages",
+  "Batch Tools": "Outils de traitement par lots",
+  "Default mode": "Mode par défaut",
+  "Merge applies only the checked scope groups; replace copies the source's entire edit recipe. Also switchable live in the panel.": "Fusionner n'applique que les groupes cochés de la portée ; Remplacer copie toute la recette de retouche de la source. Également modifiable directement dans le panneau.",
+  "Merge — only checked groups": "Fusionner — groupes cochés uniquement",
+  "Replace — entire edit recipe": "Remplacer — toute la recette de retouche",
+  "Geometry safety": "Protection de la géométrie",
+  "Skip crop, transform, masks and heal/clone on photos whose dimensions differ from the source. In Replace, those photos also keep their own settings for extension tools tied to one photo's framing.": "Ignore le recadrage, la transformation, les masques et la correction/le clonage sur les photos dont les dimensions diffèrent de celles de la source. En mode Remplacer, ces photos gardent aussi leurs propres réglages pour les outils d'extension liés au cadrage d'une photo.",
+  "Confirm when applying to more than": "Confirmer l'application à plus de",
+  "0 disables the confirmation prompt.": "0 désactive la demande de confirmation.",
+  "History label": "Libellé d'historique",
+  "Names the history step Sync and Paste add to each photo. Auto, Speed Edit and Reset name their steps for what they did.": "Nomme l'étape d'historique que Synchroniser et Coller ajoutent à chaque photo. Auto, Retouche rapide et Réinitialiser nomment leurs étapes selon ce qu'elles ont fait.",
+  "Remember scope selection": "Mémoriser la sélection de portée",
+  "Show Speed Edit": "Afficher Retouche rapide",
+  "Select at least one other photo.": "Sélectionnez au moins une autre photo.",
+  "No photos selected.": "Aucune photo sélectionnée.",
+  "No groups checked.": "Aucun groupe coché.",
+  "No active photo to copy from.": "Aucune photo active à copier.",
+  "Clipboard is empty — copy settings first.": "Le presse-papiers est vide — copiez d'abord des réglages.",
+  "Amount is 0.": "La quantité est de 0.",
+  "Couldn't render the photo to measure it.": "Impossible de rendre la photo pour la mesurer.",
+  "photo": "photo",
+  "Copied settings from {name}.": "Réglages copiés depuis {name}.",
+  "Cancelled.": "Annulé.",
+  "Error: {message}": "Erreur : {message}",
+  "Paste": "Coller",
+  "Sync": "Synchroniser",
+  "Speed Edit": "Retouche rapide",
+  "Reset": "Réinitialiser",
+  "Auto Tone": "Tonalité auto",
+  "Auto White Balance": "Balance des blancs auto",
+  "Auto Tone + WB": "Tonalité + BdB auto",
+  "Cancelled after {done}/{total}.": "Annulé après {done}/{total}.",
+  "Done: {done}/{total}.": "Terminé : {done}/{total}.",
+  "Geometry skipped on {count} (size differs).": {
+    "one": "Géométrie ignorée sur {count} photo (taille différente).",
+    "other": "Géométrie ignorée sur {count} photos (taille différente)."
+  },
+  "{count} failed.": {
+    "one": "{count} a échoué.",
+    "other": "{count} ont échoué."
+  },
+  "Unknown error": "Erreur inconnue",
+  "Apply settings": "Appliquer les réglages",
+  "Apply settings to {count} photos?": {
+    "one": "Appliquer les réglages à {count} photo ?",
+    "other": "Appliquer les réglages à {count} photos ?"
+  },
+  "Apply": "Appliquer",
+  "Reset edits": "Réinitialiser les retouches",
+  "Reset edits on {count} photos? Each photo returns to its original state. You can undo this from its edit history.": {
+    "one": "Réinitialiser les retouches de {count} photo ? Elle revient à son état d'origine. Vous pouvez annuler depuis son historique des modifications.",
+    "other": "Réinitialiser les retouches de {count} photos ? Chaque photo revient à son état d'origine. Vous pouvez annuler depuis son historique des modifications."
+  },
+  "Auto-correct photos": "Corriger automatiquement les photos",
+  "Auto-correct {count} photos? Each is rendered a few times, so this may take a moment.": {
+    "one": "Corriger automatiquement {count} photo ? Elle est rendue plusieurs fois, cela peut prendre un moment.",
+    "other": "Corriger automatiquement {count} photos ? Chacune est rendue plusieurs fois, cela peut prendre un moment."
+  },
+  "Auto-correct": "Corriger",
+  "Source: {name}": "Source : {name}",
+  "{count} selected": {
+    "one": "{count} sélectionnée",
+    "other": "{count} sélectionnées"
+  },
+  "Clipboard: {name}": "Presse-papiers : {name}",
+  "Copied from {name}": "Copié depuis {name}",
+  "Copy / Paste & Sync": "Copier / Coller et Synchroniser",
+  "Copy the active photo's settings": "Copier les réglages de la photo active",
+  "Copy": "Copier",
+  "Paste clipboard to selected photos": "Coller le presse-papiers sur les photos sélectionnées",
+  "Copy the active photo to the other selected photos (Ctrl+Shift+S)": "Copier la photo active sur les autres photos sélectionnées (Ctrl+Shift+S)",
+  "Syncing {progress}": "Synchronisation {progress}",
+  "Sync to {count} photos": {
+    "one": "Synchroniser vers {count} photo",
+    "other": "Synchroniser vers {count} photos"
+  },
+  "Merge": "Fusionner",
+  "Apply only the checked groups": "N'appliquer que les groupes cochés",
+  "Replace": "Remplacer",
+  "Copy the entire edit recipe": "Copier toute la recette de retouche",
+  "Scope": "Portée",
+  "Basic tone": "Tonalité de base",
+  "White balance": "Balance des blancs",
+  "Tone curve": "Courbe des tonalités",
+  "HSL": "TSL",
+  "Colour grading": "Étalonnage des couleurs",
+  "Detail": "Détail",
+  "Lens corrections": "Corrections de l'objectif",
+  "Effects": "Effets",
+  "Display transform": "Transformation d'affichage",
+  "Crop & transform": "Recadrage et transformation",
+  "Masks": "Masques",
+  "Heal / clone": "Correction / clonage",
+  "{group}: depends on the photo's size (see Geometry safety in Preferences)": "{group} : dépend de la taille de la photo (voir Protection de la géométrie dans les Préférences)",
+  "All": "Tous",
+  "None": "Aucun",
+  "Default": "Par défaut",
+  "Speed Edit setting": "Réglage de la retouche rapide",
+  "Exposure (EV)": "Exposition (IL)",
+  "Contrast": "Contraste",
+  "Highlights": "Hautes lumières",
+  "Shadows": "Ombres",
+  "Whites": "Blancs",
+  "Blacks": "Noirs",
+  "Vibrance": "Vibrance",
+  "Saturation": "Saturation",
+  "Temperature (K)": "Température (K)",
+  "Tint": "Nuance",
+  "Subtract": "Soustraire",
+  "Subtract from {count} selected": {
+    "one": "Soustraire de {count} photo sélectionnée",
+    "other": "Soustraire des {count} photos sélectionnées"
+  },
+  "Amount": "Quantité",
+  "Add": "Ajouter",
+  "Add to {count} selected": {
+    "one": "Ajouter à {count} photo sélectionnée",
+    "other": "Ajouter aux {count} photos sélectionnées"
+  },
+  "Applies to {count} selected photos": {
+    "one": "S'applique à {count} photo sélectionnée",
+    "other": "S'applique aux {count} photos sélectionnées"
+  },
+  "→ {count} photos": {
+    "one": "→ {count} photo",
+    "other": "→ {count} photos"
+  },
+  "Auto": "Auto",
+  "Auto-correct tone on every selected photo": "Corriger automatiquement la tonalité de chaque photo sélectionnée",
+  "Auto white balance on every selected photo": "Balance des blancs auto sur chaque photo sélectionnée",
+  "Auto WB": "BdB auto",
+  "Auto tone + white balance on the {count} selected photos": {
+    "one": "Tonalité + balance des blancs auto sur {count} photo sélectionnée",
+    "other": "Tonalité + balance des blancs auto sur les {count} photos sélectionnées"
+  },
+  "Auto {progress}": "Auto {progress}",
+  "Reset {count} selected": {
+    "one": "Réinitialiser {count} photo sélectionnée",
+    "other": "Réinitialiser {count} photos sélectionnées"
+  },
+  "Stop after the photo in progress": "Arrêter après la photo en cours",
+  "Cancel": "Annuler",
+  "{filename}: {reason}": "{filename} : {reason}"
+}

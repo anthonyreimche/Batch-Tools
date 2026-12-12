@@ -4,7 +4,7 @@ Batch editing panel for [Safelight](https://github.com/anthonyreimche/SafeLight)
 
 The panel is organized into collapsible sections. While a batch runs, **Cancel** next to the progress bar stops it after the photo in progress. Progress and the outcome of each run also show as a notice in the app, so a run started from a shortcut reports back with the panel closed. When photos fail, the panel lists each one by filename with the reason.
 
-Needs Safelight 3.2.9 or later.
+Needs Safelight 3.2.11 or later.
 
 ## Copy / Paste & Sync
 
@@ -59,6 +59,10 @@ All three are rebindable under **Preferences ▸ Shortcuts** and work in both Li
 | History label | "Batch sync" | Names the history step Sync and Paste add to each photo ("Batch sync", "Batch sync (paste)"); Auto, Speed Edit and Reset name their steps for what they did ("Auto Tone + WB", "Exposure (EV) +0.5", "Reset") |
 | Remember scope selection | on | Persists the scope checkboxes across sessions |
 | Show Speed Edit | on | Toggles the Speed Edit section |
+
+## Languages
+
+From 1.5.0, on Safelight 3.2.11 or newer, the panel, its notices and confirmations, its shortcuts and Preferences ▸ Batch Tools follow Safelight's language: English, French, German, Simplified Chinese and Traditional Chinese. The translations are in `locales/`, keyed by the English text. History step names (the History label, "Auto Tone + WB", "Exposure (EV) +0.5") stay in English, because they are saved with the edit.
 
 ## Install
 

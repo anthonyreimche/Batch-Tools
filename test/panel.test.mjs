@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { fakeI18n } from "./support/i18n.mjs";
 
 // The panel is JSX, so it is bundled the way `npm run build` does and driven
 // with a React stand-in that records elements instead of rendering them.
@@ -69,6 +70,7 @@ const api = {
     useEffect: () => {},
   },
   ui,
+  i18n: fakeI18n().i18n,
   components: { Panel },
   pipelines: { paramKeys: () => [], effectiveId: () => null },
   settings: { get: (_k, fallback) => fallback, set: (k, v) => settingsWrites.push([k, v]), onChange: () => () => {} },

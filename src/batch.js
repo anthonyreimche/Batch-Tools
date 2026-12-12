@@ -37,11 +37,14 @@ export function nudgeLabel(def, before, after) {
   return `${def.label} ${change > 0 ? "+" : ""}${change}`;
 }
 
-const reasonOf = (e) => (e instanceof Error ? e.message : String(e)) || "Unknown error";
+/** Fills `{name}` placeholders: the English, for a caller without api.i18n. */
+export const fill = (key, values) =>
+  key.replace(/\{(\w+)\}/g, (token, name) => (values?.[name] === undefined ? token : String(values[name])));
 
 /** Visit each photo in turn, stopping before the next one once `signal`
- *  aborts. A visit that throws is recorded by filename with its reason. */
-export async function runTargets(ids, visit, { nameOf = (id) => id, signal, onProgress } = {}) {
+ *  aborts. A visit that throws is recorded by filename with its reason. `t`
+ *  is api.i18n.t. */
+export async function runTargets(ids, visit, { nameOf = (id) => id, signal, onProgress, t = fill } = {}) {
   let visited = 0;
   const failures = [];
   for (const id of ids) {
@@ -49,7 +52,7 @@ export async function runTargets(ids, visit, { nameOf = (id) => id, signal, onPr
     try {
       await visit(id);
     } catch (e) {
-      failures.push({ filename: nameOf(id), reason: reasonOf(e) });
+      failures.push({ filename: nameOf(id), reason: (e instanceof Error ? e.message : String(e)) || t("Unknown error") });
     }
     visited++;
     if (onProgress) onProgress(visited, ids.length);
@@ -58,9 +61,11 @@ export async function runTargets(ids, visit, { nameOf = (id) => id, signal, onPr
   return { done: visited - failures.length, total: ids.length, failures, cancelled: visited < ids.length };
 }
 
-export function summary(res) {
-  let msg = res.cancelled ? `Cancelled after ${res.done}/${res.total}.` : `Done: ${res.done}/${res.total}.`;
-  if (res.geoSkipped) msg += ` Geometry skipped on ${res.geoSkipped} (size differs).`;
-  if (res.failures.length) msg += ` ${res.failures.length} failed.`;
-  return msg;
+/** A run's outcome, one sentence per fact. `t` is api.i18n.t. */
+export function summary(res, t = fill) {
+  const { done, total } = res;
+  const sentences = [res.cancelled ? t("Cancelled after {done}/{total}.", { done, total }) : t("Done: {done}/{total}.", { done, total })];
+  if (res.geoSkipped) sentences.push(t("Geometry skipped on {count} (size differs).", { count: res.geoSkipped }));
+  if (res.failures.length) sentences.push(t("{count} failed.", { count: res.failures.length }));
+  return sentences.join(" ");
 }
